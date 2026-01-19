@@ -4,13 +4,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Audio Copyright Detector</title>
-    <!-- CryptoJS is required to generate the security signature in the browser -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js"></script>
     <style>
         :root {
             --bg: #0f172a;
             --card: #1e293b;
             --primary: #3b82f6;
+            --secondary: #10b981;
             --text: #f8fafc;
         }
         body { 
@@ -20,7 +20,7 @@
             display: flex; 
             justify-content: center; 
             align-items: center; 
-            height: 100vh; 
+            min-height: 100vh; 
             margin: 0; 
         }
         .container { 
@@ -30,32 +30,38 @@
             box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.3); 
             text-align: center; 
             width: 100%; 
-            max-width: 400px;
+            max-width: 450px;
         }
-        h1 { font-size: 1.5rem; margin-bottom: 1rem; }
         .status-box {
             margin: 1.5rem 0;
             padding: 1rem;
             border-radius: 0.75rem;
             background: rgba(0,0,0,0.2);
             font-size: 0.9rem;
-            min-height: 20px;
         }
-        button { 
+        .button-group {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        button, .file-label { 
             background: var(--primary); 
             color: white; 
             border: none; 
-            padding: 1rem 2rem; 
+            padding: 1rem; 
             border-radius: 0.75rem; 
             font-weight: 600;
             cursor: pointer; 
-            width: 100%; 
-            transition: transform 0.1s, background 0.2s;
+            transition: 0.2s;
+            display: block;
+            text-align: center;
         }
-        button:hover { background: #2563eb; }
-        button:active { transform: scale(0.98); }
-        button:disabled { background: #475569; cursor: not-allowed; }
+        .file-label { background: var(--secondary); }
+        button:hover, .file-label:hover { opacity: 0.9; transform: translateY(-1px); }
+        button:disabled { background: #475569; cursor: not-allowed; transform: none; }
         
+        #audioUpload { display: none; }
+
         #result { 
             margin-top: 1.5rem; 
             text-align: left; 
@@ -73,18 +79,24 @@
 <body>
 
 <div class="container">
-    <h1>Music Recognition</h1>
-    <p style="color: #94a3b8; font-size: 0.9rem;">Check if audio is copyrighted</p>
+    <h1>Audio Identifier</h1>
+    <p style="color: #94a3b8; font-size: 0.9rem;">Upload a file or record audio to check matches</p>
     
-    <div class="status-box" id="statusText">Ready to record</div>
+    <div class="status-box" id="statusText">Ready</div>
     
-    <button id="recordBtn">Start Detection (10s)</button>
+    <div class="button-group">
+        <!-- Record Button -->
+        <button id="recordBtn">🎤 Record Live (10s)</button>
+
+        <!-- Upload Button -->
+        <label for="audioUpload" class="file-label">📁 Upload Audio File</label>
+        <input type="file" id="audioUpload" accept="audio/*">
+    </div>
 
     <div id="result"></div>
 </div>
 
 <script>
-    // --- YOUR ACRCLOUD CREDENTIALS ---
     const CONFIG = {
         host: 'identify-ap-southeast-1.acrcloud.com',
         access_key: 'ed79d1d1864fe11953f9cbd8ef1d43b7',
@@ -92,9 +104,27 @@
     };
 
     const recordBtn = document.getElementById('recordBtn');
+    const audioUpload = document.getElementById('audioUpload');
     const statusText = document.getElementById('statusText');
     const resultDiv = document.getElementById('result');
 
+    // --- 1. HANDLE FILE UPLOAD ---
+    audioUpload.onchange = async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        // Check file size (ACRCloud limit for free tier is usually around 1MB-5MB for samples)
+        if (file.size > 10 * 1024 * 1024) {
+            alert("File is too large. Please upload a snippet under 10MB.");
+            return;
+        }
+
+        resetUI();
+        statusText.innerText = "Processing uploaded file...";
+        identifyAudio(file);
+    };
+
+    // --- 2. HANDLE RECORDING ---
     recordBtn.onclick = async () => {
         try {
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -102,18 +132,16 @@
             const chunks = [];
 
             mediaRecorder.ondataavailable = (e) => chunks.push(e.data);
-            
             mediaRecorder.onstop = async () => {
                 const audioBlob = new Blob(chunks, { type: 'audio/mp3' });
-                statusText.innerText = "Analyzing Fingerprints...";
+                statusText.innerText = "Analyzing recording...";
                 identifyAudio(audioBlob);
             };
 
-            // Capture 10 seconds of audio
+            resetUI();
             mediaRecorder.start();
             recordBtn.disabled = true;
-            resultDiv.style.display = 'none';
-            statusText.innerText = "Listening to Audio... 🎤";
+            statusText.innerText = "Listening... (10 seconds)";
             
             setTimeout(() => {
                 mediaRecorder.stop();
@@ -121,11 +149,11 @@
             }, 10000);
 
         } catch (err) {
-            statusText.innerText = "Error: Please allow microphone access.";
-            console.error(err);
+            statusText.innerText = "Error: Mic access denied.";
         }
     };
 
+    // --- 3. ACRCLOUD IDENTIFICATION LOGIC ---
     async function identifyAudio(blob) {
         const timestamp = Math.floor(Date.now() / 1000);
         const method = 'POST';
@@ -133,19 +161,9 @@
         const dataType = 'audio';
         const sigVersion = '1';
 
-        // 1. Generate Signature
-        const stringToSign = [
-            method, 
-            uri, 
-            CONFIG.access_key, 
-            dataType, 
-            sigVersion, 
-            timestamp
-        ].join('\n');
-
+        const stringToSign = [method, uri, CONFIG.access_key, dataType, sigVersion, timestamp].join('\n');
         const signature = CryptoJS.HmacSHA1(stringToSign, CONFIG.access_secret).toString(CryptoJS.enc.Base64);
 
-        // 2. Prepare Form Data
         const formData = new FormData();
         formData.append('sample', blob);
         formData.append('access_key', CONFIG.access_key);
@@ -164,7 +182,7 @@
             const data = await response.json();
             handleResponse(data);
         } catch (error) {
-            statusText.innerText = "Connection failed.";
+            statusText.innerText = "Upload failed. Check internet connection.";
             recordBtn.disabled = false;
         }
     }
@@ -180,14 +198,18 @@
             resultDiv.innerHTML = `
                 <div><span class="label">Title:</span> ${music.title}</div>
                 <div><span class="label">Artist:</span> ${music.artists.map(a => a.name).join(', ')}</div>
-                <div><span class="label">Album:</span> ${music.album.name}</div>
-                <div style="margin-top:10px; color:#ef4444; font-weight:bold;">Copyright Warning: This track is registered in the database.</div>
+                <div style="margin-top:10px; color:#ef4444; font-weight:bold;">Copyright Warning: Match found in database.</div>
             `;
         } else {
             statusText.innerText = "✅ No Match Found";
             resultDiv.className = "no-match";
-            resultDiv.innerHTML = "This audio does not match any known copyrighted tracks in the ACRCloud database.";
+            resultDiv.innerHTML = "No copyrighted music detected in this file/recording.";
         }
+    }
+
+    function resetUI() {
+        resultDiv.style.display = 'none';
+        statusText.innerText = "Processing...";
     }
 </script>
 
